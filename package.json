@@ -1,0 +1,7 @@
+{
+  "name": "bp-clariens-definicoes",
+  "private": true,
+  "description": "BP & Clariens | Definições de negócio — página + API (Vercel) com MySQL no RDS da Master Project",
+  "engines": { "node": ">=18" },
+  "dependencies": { "mysql2": "3.11.3" }
+}
