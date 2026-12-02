@@ -512,21 +512,19 @@ document.addEventListener('keydown',e=>{if(!execContext)return;if(e.key==='Escap
 @keyframes cloudspin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.cloud-spin{animation:none}}
 .cloud-msg{margin:0;white-space:pre-line}
-#logoutBtn{margin-left:8px;padding:4px 10px;font-size:13px}
 </style>
 <div id="cloudOverlay" class="cloud-overlay" role="dialog" aria-modal="true" aria-live="polite"><div class="cloud-card" id="cloudCard"><div class="cloud-spin" aria-hidden="true"></div><strong>Carregando…</strong></div></div>
 <script>
 'use strict';
 /* ===== Base no servidor da Master Project (API /api/bp → MySQL bp_clariens) ===== */
-const API='/api/bp';const TOKEN_KEY='bp-clariens-token';
-CLOUD.baseRev=null;CLOUD.email='';CLOUD.token='';CLOUD.auditRows=new Map();
+const API='/api/bp';
+CLOUD.baseRev=null;CLOUD.email='';CLOUD.auditRows=new Map();
 async function api(action,{method='GET',body,headers={},raw=false}={}){
- const h={...headers};if(CLOUD.token)h.Authorization='Bearer '+CLOUD.token;
+ const h={...headers};
  let payload=body;if(body!==undefined&&!(body instanceof Blob)){h['Content-Type']='application/json';payload=JSON.stringify(body)}
  const r=await fetch(API+'?a='+action+(headers['x-id']?'&id='+encodeURIComponent(headers['x-id']):''),{method,headers:h,body:payload,cache:'no-store'});
  if(raw&&r.ok)return r;
  let j={};try{j=await r.json()}catch{}
- if(r.status===401&&action!=='login'&&action!=='setup'){try{localStorage.removeItem(TOKEN_KEY)}catch{}CLOUD.token='';cloudLoginForm('Sua sessão expirou. Entre novamente.',true);throw Object.assign(Error(j.error||'Sessão expirada'),{status:401})}
  if(!r.ok&&r.status!==409)throw Object.assign(Error(j.error||('Erro '+r.status)),{status:r.status,body:j});
  return Object.assign(j,{_status:r.status})}
 function cloudShared(d){return {version:1,documentsEnabled:true,areas:d.areas,trash:d.trash||[],presentationSelection:Array.isArray(d.presentationSelection)?d.presentationSelection:null}}
@@ -547,7 +545,7 @@ async function cloudFlush(){CLOUD.timer=null;if(CLOUD.writing){CLOUD.again=true;
   const own=data.audit.filter(e=>CLOUD.chunkIds.has(e.id)),aj=JSON.stringify(own);
   if(own.length&&aj!==CLOUD.lastChunkJson){await api('audit',{method:'PUT',body:{id:CLOUD.session+'-'+CLOUD.chunk,events:own,by}});CLOUD.lastChunkJson=aj;if(aj.length>1500000){CLOUD.chunk++;CLOUD.chunkIds=new Set();CLOUD.lastChunkJson='';noteSession=null}}
   CLOUD.error='';
- }catch(e){if(e?.conflict){CLOUD.error=''}else if(e?.status===401){CLOUD.error='sessão expirada'}else{CLOUD.error='falha ao salvar, tentando de novo';retry=true;console.error(e);toast('Não foi possível salvar no servidor: '+(e?.message||'erro')+'.')}}
+ }catch(e){if(e?.conflict){CLOUD.error=''}else{CLOUD.error='falha ao salvar, tentando de novo';retry=true;console.error(e);toast('Não foi possível salvar no servidor: '+(e?.message||'erro')+'.')}}
  finally{CLOUD.writing=false;if(CLOUD.again){CLOUD.again=false;cloudSchedule()}else if(retry){CLOUD.timer=setTimeout(cloudFlush,5000)}updateSaved();cloudApplyRemote()}
 }
 function cloudMerge(base,local,remote){
@@ -576,41 +574,28 @@ function cloudRebuildAudit(){const ev=[];for(const [id,events] of CLOUD.auditRow
  CLOUD.remoteIds=new Set(clean.map(e=>e.id));data.audit=[...clean,...data.audit.filter(e=>CLOUD.ownIds.has(e.id))];
  if(CLOUD.ready&&$('auditList')&&!cloudBusy())$('auditList').innerHTML=historyRows()}
 async function cloudLoadAudit(){const r=await api('audit');CLOUD.auditRows=new Map((r.rows||[]).map(x=>[x.id,x.events]));cloudRebuildAudit()}
-async function cloudUpload(blob){if(blob.size>4*1024*1024)throw Error('Arquivo acima de 4 MB. Use “Adicionar link”.');const r=await api('file',{method:'POST',body:blob,headers:{'Content-Type':blob.type||'application/octet-stream','x-file-name':encodeURIComponent(blob.name||'arquivo')}});return {id:r.id}}
+async function cloudUpload(blob){if(blob.size>4*1024*1024)throw Error('Arquivo acima de 4 MB. Use “Adicionar link”.');const r=await api('file',{method:'POST',body:blob,headers:{'Content-Type':blob.type||'application/octet-stream','x-file-name':encodeURIComponent(blob.name||'arquivo'),'x-by':encodeURIComponent(data.editor||'')}});return {id:r.id}}
 async function cloudDownload(id){const r=await api('file',{headers:{'x-id':id},raw:true});return await r.blob()}
 async function cloudUploadRows(rows){if(CLOUD.mode!=='cloud')return writeBlobs(rows.map(r=>[r.meta.id,r.file]));for(const r of rows){const res=await cloudUpload(r.file);r.meta.assetId=res.id}}
 function cloudLocalMode(msg){CLOUD.mode='local';try{const saved=localStorage.getItem(storageKey);if(saved){const ed=data.editor;data=validate(JSON.parse(saved));data.editor=data.editor||ed;previousAreas=snapshot()}}catch{}cloudHideOverlay();render();if(msg)toast(msg)}
-function cloudLoginForm(note,isError){
- CLOUD.ready=false;
- const c=cloudCard(`<h2>BP &amp; Clariens</h2><p>Entre com seu e-mail liberado. No primeiro acesso, crie sua senha.</p><form id="loginForm" novalidate><div class="field"><label for="loginEmail">E-mail</label><input id="loginEmail" type="email" autocomplete="email" required></div><div class="field"><label for="loginPass">Senha</label><input id="loginPass" type="password" autocomplete="current-password" minlength="8" required></div><p id="loginNote"></p><div class="cloud-row"><button type="button" id="signupBtn">Criar senha</button><button type="submit" class="primary" id="loginBtn">Entrar</button></div></form>`);
- const note$=$('loginNote');const say=(t,err)=>{note$.textContent=t||'';note$.className=err?'cloud-err':''};say(note,isError);
- const creds=()=>({email:$('loginEmail').value.trim().toLowerCase(),password:$('loginPass').value});
- const busy=b=>{$('loginBtn').disabled=b;$('signupBtn').disabled=b};
- const go=async(action,label)=>{const c=creds();if(!c.email||c.password.length<8){say('Informe o e-mail e uma senha com pelo menos 8 caracteres.',true);return}busy(true);say(label);try{const r=await api(action,{method:'POST',body:c});if(r._status===409){say(r.error,true);return}CLOUD.token=r.token;try{localStorage.setItem(TOKEN_KEY,r.token)}catch{}cloudAfterLogin(r)}catch(e){say(e.message,true)}finally{busy(false)}};
- $('loginForm').onsubmit=e=>{e.preventDefault();go('login','Entrando…')};
- $('signupBtn').onclick=()=>go('setup','Criando senha…');
- $('loginEmail').focus()}
 let cloudStarted=false;
 async function cloudAfterLogin(me){
- CLOUD.email=String(me.email||'').toLowerCase();cloudLoading('Carregando as definições…');
+ cloudLoading('Carregando as definições…');
  try{
-  if(!data.editor)data.editor=me.name||CLOUD.email;
   const [row]=await Promise.all([cloudFetchState(),cloudLoadAudit()]);
   if(!row)CLOUD.baseRev=null;
   CLOUD.ready=true;CLOUD.mode='cloud';cloudHideOverlay();render();
-  if(!$('logoutBtn')){const b=document.createElement('button');b.id='logoutBtn';b.type='button';b.className='ghost no-print';b.textContent='Sair';b.title='Sair ('+CLOUD.email+')';b.onclick=async()=>{if(CLOUD.timer){clearTimeout(CLOUD.timer);await cloudFlush()}try{localStorage.removeItem(TOKEN_KEY)}catch{}location.reload()};$('saved').after(b)}
+  if(!data.editor)setTimeout(()=>{editAuthor();toast('Informe seu nome para o histórico registrar quem fez cada alteração.')},300);
   if(cloudStarted)return;cloudStarted=true;
   setInterval(()=>{if(CLOUD.pendingRemote)cloudApplyRemote()},1500);
   let tick=0;setInterval(async()=>{if(!CLOUD.ready||document.visibilityState!=='visible'||CLOUD.writing)return;tick++;try{const r=await api('rev');if(r.rev&&r.rev!==CLOUD.baseRev&&!CLOUD.myRevs.has(r.rev))await cloudFetchState();if(tick%6===0)await cloudLoadAudit()}catch{}},8000);
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&CLOUD.timer){clearTimeout(CLOUD.timer);cloudFlush()}});
   window.addEventListener('beforeunload',e=>{if(CLOUD.timer||CLOUD.writing){e.preventDefault();e.returnValue=''}});
- }catch(e){if(e?.status===401)return;console.error(e);const c=cloudCard('<h2>Não foi possível carregar</h2><p class="cloud-err"></p><div class="cloud-row"><button type="button" class="primary" id="retryBtn">Tentar de novo</button></div>');c.querySelector('p').textContent=e?.message||'Erro';$('retryBtn').onclick=()=>location.reload()}
+ }catch(e){console.error(e);const c=cloudCard('<h2>Não foi possível carregar</h2><p class="cloud-err"></p><div class="cloud-row"><button type="button" class="primary" id="retryBtn">Tentar de novo</button></div>');c.querySelector('p').textContent=e?.message||'Erro';$('retryBtn').onclick=()=>location.reload()}
 }
 (async()=>{
  if(location.protocol==='file:'){cloudLocalMode('Arquivo aberto localmente: os dados ficam só neste navegador.');return}
- try{CLOUD.token=localStorage.getItem(TOKEN_KEY)||''}catch{}
- if(!CLOUD.token){cloudLoginForm();return}
- try{const me=await api('me');cloudAfterLogin(me)}catch(e){if(e?.status!==401)cloudLoginForm('Não foi possível conectar ao servidor: '+e.message,true)}
+ cloudAfterLogin({});
 })();
 </script>
 
