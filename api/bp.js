@@ -36,6 +36,21 @@ module.exports = async (req, res) => {
     if (!process.env.BP_DB_HOST) return send(res, 500, { error: 'API sem configuração de banco.' });
     const url = new URL(req.url, 'http://x'), action = url.searchParams.get('a') || '';
 
+    // Cadastro de usuários da tela de login da v28 (e-mail, perfil e verificador de senha PBKDF2; nunca a senha).
+    if (action === 'accounts' && req.method === 'GET') {
+      const [[r]] = await db().query("SELECT json FROM bp_state WHERE id = 'accounts'");
+      return send(res, 200, { json: r ? r.json : null });
+    }
+    if (action === 'accounts' && req.method === 'PUT') {
+      const { json } = await jsonBody(req);
+      let list; try { list = JSON.parse(json); } catch { return send(res, 400, { error: 'Dados inválidos.' }); }
+      const okRec = u => u && typeof u.email === 'string' && /^[^\s@]+@[^\s@]+$/.test(u.email) && ['admin', 'user'].includes(u.role)
+        && /^[0-9a-f]{32}$/.test(u.salt) && /^[0-9a-f]{64}$/.test(u.hash) && Number.isInteger(u.iterations) && u.iterations >= 100000;
+      if (!Array.isArray(list) || !list.length || list.length > 500 || !list.every(okRec)) return send(res, 400, { error: 'Cadastro inválido.' });
+      await db().query("INSERT INTO bp_state (id, json, rev, updated_by) VALUES ('accounts', ?, ?, '') ON DUPLICATE KEY UPDATE json = VALUES(json), rev = VALUES(rev), updated_at = NOW(3)",
+        [json, crypto.randomUUID()]);
+      return send(res, 200, { ok: true });
+    }
     if (action === 'rev') { const [[r]] = await db().query("SELECT rev FROM bp_state WHERE id = 'main'"); return send(res, 200, { rev: r ? r.rev : null }); }
     if (action === 'state' && req.method === 'GET') {
       const [[r]] = await db().query("SELECT json, rev, updated_by FROM bp_state WHERE id = 'main'");

@@ -577,7 +577,7 @@ function isAdmin(){return activeUser?.role==='admin'&&activeUser.active===true}
 function accountEmail(v){return String(v||'').trim().toLowerCase()}
 function accountPublic(u){return u?{email:u.email,perfil:u.role==='admin'?'Administrador geral':'Usuário',ativo:u.active,trocaPendente:u.mustChangePassword!==false}:null}
 function loadAccounts(){const raw=localStorage.getItem(ACCOUNT_KEY);if(!raw){const initial=[{...INITIAL_ADMIN,mustChangePassword:true}];localStorage.setItem(ACCOUNT_KEY,JSON.stringify(initial));return initial}const list=JSON.parse(raw);if(!Array.isArray(list)||!list.some(u=>u.email===INITIAL_ADMIN.email&&u.role==='admin'&&u.active))throw Error('Cadastro local inválido.');return list.map(u=>({...u,mustChangePassword:u.mustChangePassword!==false}))}
-function saveAccounts(next){localStorage.setItem(ACCOUNT_KEY,JSON.stringify(next));accounts=next;activeUser=accounts.find(u=>u.email===activeUser?.email)||null}
+function saveAccounts(next){const prev=accounts;localStorage.setItem(ACCOUNT_KEY,JSON.stringify(next));accounts=next;activeUser=accounts.find(u=>u.email===activeUser?.email)||null;if(typeof cloudPushAccounts==='function')cloudPushAccounts(prev,next)}
 const hexBytes=x=>Uint8Array.from(x.match(/.{2}/g)||[],b=>parseInt(b,16));
 const bytesHex=x=>Array.from(new Uint8Array(x),b=>b.toString(16).padStart(2,'0')).join('');
 async function passwordHash(password,salt,iterations=600000){if(!globalThis.crypto?.subtle)throw Error('Abra a aplicação no Chrome ou Edge em HTTPS ou como arquivo local confiável.');const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);return bytesHex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:hexBytes(salt),iterations},k,256))}
@@ -592,7 +592,7 @@ function userModal(user){if(!isAdmin())return;const d=$('dialog');if(d.open)d.cl
 function toggleUser(email){if(!isAdmin())return;const u=accounts.find(x=>x.email===email);if(!u||u.role==='admin')return;if(!confirm(`${u.active?'Desativar':'Reativar'} o usuário ${u.email}?`))return;const next={...u,active:!u.active};try{saveAccounts(accounts.map(x=>x.email===email?next:x));accountAudit(next.active?'Reativação':'Desativação',accountPublic(u),accountPublic(next));render();toast('Status atualizado.')}catch(e){alert('Não foi possível salvar o usuário: '+e.message)}}
 // Os logotipos da tela de login já estão incorporados no HTML.
 $('logoutBtn').onclick=signOut;
-$('loginForm').onsubmit=async e=>{e.preventDefault();const btn=$('loginSubmit'),email=accountEmail($('loginEmail').value),password=$('loginPass').value;btn.disabled=true;loginMessage('');try{accounts=loadAccounts();const user=accounts.find(u=>u.email===email&&u.active);const target=user||INITIAL_ADMIN;const hash=await passwordHash(password,target.salt,target.iterations);if(!user||hash!==user.hash){loginMessage('E-mail ou senha inválidos, ou usuário inativo.');return}if(user.mustChangePassword!==false){beginFirstPassword(user);return}enterSession(user)}catch(ex){loginMessage(ex.message||'Não foi possível acessar o ambiente.')}finally{btn.disabled=false}};
+$('loginForm').onsubmit=async e=>{e.preventDefault();const btn=$('loginSubmit'),email=accountEmail($('loginEmail').value),password=$('loginPass').value;btn.disabled=true;loginMessage('');try{try{await cloudSyncAccounts()}catch(se){console.error(se)}accounts=loadAccounts();const user=accounts.find(u=>u.email===email&&u.active);const target=user||INITIAL_ADMIN;const hash=await passwordHash(password,target.salt,target.iterations);if(!user||hash!==user.hash){loginMessage('E-mail ou senha inválidos, ou usuário inativo.');return}if(user.mustChangePassword!==false){beginFirstPassword(user);return}enterSession(user)}catch(ex){loginMessage(ex.message||'Não foi possível acessar o ambiente.')}finally{btn.disabled=false}};
 
 
 // Exportação Markdown independente para Azure DevOps Wiki / campos Markdown.
@@ -721,6 +721,18 @@ async function cloudUpload(blob){if(blob.size>4*1024*1024)throw Error('Arquivo a
 async function cloudDownload(id){const r=await api('file',{headers:{'x-id':id},raw:true});return await r.blob()}
 async function cloudUploadRows(rows){if(CLOUD.mode!=='cloud')return writeBlobs(rows.map(r=>[r.meta.id,r.file]));for(const r of rows){const res=await cloudUpload(r.file);r.meta.assetId=res.id}}
 function cloudLocalMode(msg){CLOUD.mode='local';try{const saved=localStorage.getItem(storageKey);if(saved){const ed=data.editor;data=validate(JSON.parse(saved));data.editor=data.editor||ed;previousAreas=snapshot()}}catch{}cloudHideOverlay();render();if(msg)toast(msg)}
+function cloudAccStamp(u){return u.salt===INITIAL_ADMIN.salt&&u.hash===INITIAL_ADMIN.hash?-1:(+u.updatedAt||0)}
+function cloudAccMerge(server,local){const m=new Map();for(const u of server)if(u&&u.email)m.set(u.email,u);for(const u of local){if(!u||!u.email)continue;const s=m.get(u.email);if(!s||cloudAccStamp(u)>cloudAccStamp(s))m.set(u.email,u)}return [...m.values()]}
+async function cloudGetAccounts(){const r=await api('accounts');let l=[];try{l=JSON.parse(r.json||'[]')}catch{}return Array.isArray(l)?l:[]}
+function cloudLocalAccounts(){try{const l=JSON.parse(localStorage.getItem(ACCOUNT_KEY)||'[]');return Array.isArray(l)?l:[]}catch{return []}}
+async function cloudSyncAccounts(){if(location.protocol==='file:')return;const server=await cloudGetAccounts();const merged=cloudAccMerge(server,cloudLocalAccounts());
+ if(!merged.some(u=>u.email===INITIAL_ADMIN.email))merged.unshift({...INITIAL_ADMIN,mustChangePassword:true});
+ const j=JSON.stringify(merged);localStorage.setItem(ACCOUNT_KEY,j);if(j!==JSON.stringify(server))await api('accounts',{method:'PUT',body:{json:j}});return merged}
+async function cloudPushAccounts(prev,next){if(location.protocol==='file:')return;const pm=new Map((prev||[]).map(u=>[u.email,JSON.stringify(u)]));const changed=next.filter(u=>pm.get(u.email)!==JSON.stringify(u));if(!changed.length)return;
+ const now=Date.now();for(const u of changed)u.updatedAt=now;localStorage.setItem(ACCOUNT_KEY,JSON.stringify(next));
+ try{const merged=cloudAccMerge(await cloudGetAccounts(),next);await api('accounts',{method:'PUT',body:{json:JSON.stringify(merged)}});localStorage.setItem(ACCOUNT_KEY,JSON.stringify(merged));
+  if(accounts===next){accounts=merged.map(u=>({...u,mustChangePassword:u.mustChangePassword!==false}));activeUser=accounts.find(u=>u.email===activeUser?.email)||null}}
+ catch(e){console.error(e);toast('Não foi possível salvar o cadastro de usuários no servidor: '+(e?.message||'erro')+'. Tente de novo.')}}
 let cloudStarted=false;
 async function cloudAfterLogin(me){
  cloudLoading('Carregando as definições…');
@@ -738,6 +750,7 @@ async function cloudAfterLogin(me){
 }
 (async()=>{
  if(location.protocol==='file:'){cloudLocalMode('Arquivo aberto localmente: os dados ficam só neste navegador.');return}
+ cloudSyncAccounts().catch(e=>console.error(e));
  cloudAfterLogin({});
 })();
 </script>
